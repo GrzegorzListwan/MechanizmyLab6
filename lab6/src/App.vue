@@ -2,81 +2,100 @@
 import { ref } from 'vue';
 import { ref as storageRef, uploadBytes, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'firebase/auth';
-import { storage, auth } from './firebase';
+import { storage, auth, db } from './firebase';
+import { collection, addDoc, getDocs, deleteDoc, doc, query, where } from 'firebase/firestore';
 
-const users = ['user1@test.pl', 'user2@test.pl', 'user3@test.pl'];
-const password = 'haslo123';
 
-const email = ref(users[0]);
-const user = ref(null);
+const users = [
+  {'uid' : 1, 
+   'email': 'test1@email.pl',
+   'password': 'haslo123'
+  },
+  
+  {'uid' : 2, 
+   'email': 'test2@email.pl',
+   'password': 'haslo123'
+  },
+
+  {'uid' : 3, 
+   'email': 'test3@email.pl',
+   'password': 'haslo123'
+  },
+]
+
+const user = ref();
 const images = ref([]);
 const selectedImage = ref(null);
+const selectedUser = ref(null);
 const error = ref('');
 
-const fetchImages = async () => {
-  const uid = user.value.uid;
-  const result = await listAll(storageRef(storage, `pictures/${uid}`));
-  const list = await Promise.all(
-    result.items.map(async (item) => ({
-      id: item.fullPath,
-      name: item.name,
-      url: await getDownloadURL(item),
-    }))
-  );
-  // użytkownik mógł się w międzyczasie zmienić
-  if (user.value?.uid === uid) images.value = list;
+async function login(u){
+ const result = await signInWithEmailAndPassword(auth, u.email, u.password);
+ user.value = result.user;
 };
 
-const run = async (action) => {
-  error.value = '';
-  try {
-    await action();
-  } catch (e) {
-    console.error(e);
-    error.value = `Błąd: ${e.code || e.message}`;
-  }
+function logout(){
+ signOut(auth);
+ user.value = null;
+ images.value = [];
+ selectedImage.value = null;
+}
+
+const fetchImages = async () =>{
+ images.value.length = 0;
+
+ const q = query(collection(db, 'images'), where('uid', '==', user.value.uid));
+ const querySnapshot = await getDocs(q);
+
+ querySnapshot.forEach((doc) =>{
+ images.value.push({id: doc.id, ...doc.data()});
+ });
+
+ console.log(images.value);
 };
 
-onAuthStateChanged(auth, (currentUser) => {
-  user.value = currentUser;
-  images.value = [];
-  selectedImage.value = null;
-  if (currentUser) run(fetchImages);
-});
 
-const login = () => run(() => signInWithEmailAndPassword(auth, email.value, password));
-const logout = () => run(() => signOut(auth));
+const uploadImage = async (event) =>{
+ const file = event.target.files[0];
 
-const uploadImage = (event) => run(async () => {
-  const input = event.target;
-  const file = input.files[0];
-  if (!file) return;
+ const fileRef = storageRef(storage, `pictures/${user.value.uid}/${file.name}`);
 
-  await uploadBytes(storageRef(storage, `pictures/${user.value.uid}/${file.name}`), file, {
-    contentType: file.type,
-    // dzięki temu "Pobierz" zapisuje plik na dysku
-    contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-  });
-  input.value = '';
-  await fetchImages();
-});
+ await uploadBytes(fileRef, file);
+ const downloadURL = await getDownloadURL(fileRef);
 
-const deleteImage = (image) => run(async () => {
-  await deleteObject(storageRef(storage, image.id));
-  if (selectedImage.value === image.url) selectedImage.value = null;
-  await fetchImages();
-});
+ await addDoc(collection(db, 'images'), {
+  name : file.name,
+  url: downloadURL,
+  uid: user.value.uid
+ });
+
+ await fetchImages();
+};
+
+
+const downloadImage = (image) =>{
+ const a = document.createElement('a');
+ a.href = image.url;
+ a.download = image.name;
+ a.click();
+}
 
 const viewImage = (image) => {
   selectedImage.value = image.url;
+}
+
+const deleteImage = async (image) =>{
+ const imageRef = storageRef(storage, `pictures/${user.value.uid}/${image.name}`);
+ await deleteObject(imageRef);
+ await deleteDoc(doc(db, 'images', image.id));
+ await fetchImages();
 };
 
-const downloadImage = (image) => {
-  const a = document.createElement('a');
-  a.href = image.url;
-  a.download = image.name;
-  a.click();
-};
+onAuthStateChanged(auth, (u) => {
+ user.value = u;
+ if(u) fetchImages();
+});
+
 </script>
 
 <template>
@@ -84,10 +103,10 @@ const downloadImage = (image) => {
   <p v-if="error">{{ error }}</p>
 
   <div v-if="!user">
-    <select v-model="email">
-      <option v-for="u in users" :key="u" :value="u">{{ u }}</option>
+    <select v-model="selectedUser">
+      <option v-for="u in users" :key="u.uid" :value ="u">{{ u.email }}</option>
     </select>
-    <button @click="login">Zaloguj</button>
+    <button @click="login(selectedUser)" :disabled="!selectedUser">Zaloguj</button>
   </div>
 
   <div v-else>
